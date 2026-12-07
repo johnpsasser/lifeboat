@@ -26,9 +26,24 @@ class LocalEmbedder:
 
     def submit(self, texts):
         """Returns a future that yields a list of packed vectors."""
+        def post(batch):
+            return self.cl.post(f"http://{C.HOST}:{C.EMBED_PORT}/v1/embeddings", json={"input": batch})
+
+        def one(t):
+            # Dense text (tables, numbers, code) can pass the 2048-token slot even at 2400 chars.
+            # The server answers 400; shorten this one passage until it fits instead of failing the run.
+            while True:
+                r = post([t])
+                if r.status_code != 400 or len(t) < 200:
+                    r.raise_for_status()
+                    return pack_bits(r.json()["data"][0]["embedding"])
+                t = t[: len(t) * 2 // 3]
+
         def run():
-            r = self.cl.post(f"http://{C.HOST}:{C.EMBED_PORT}/v1/embeddings",
-                             json={"input": [t[:2400] for t in texts]})
+            batch = [t[:2400] for t in texts]
+            r = post(batch)
+            if r.status_code == 400:
+                return [one(t) for t in batch]
             r.raise_for_status()
             return [pack_bits(d["embedding"]) for d in sorted(r.json()["data"], key=lambda d: d["index"])]
         return self.pool.submit(run)
